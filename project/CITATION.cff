@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+title: "ConformalAutoTheta: Distribution-Free Conformal Time-Series Forecasting in Python"
+message: "If you use conformal-autotheta in academic or industrial work, please cite it."
+type: software
+authors:
+  - family-names: Manokhin
+    given-names: Valery
+    email: val@valeriy.ai
+repository-code: "https://github.com/valeman/ConformalAutoTheta"
+license: MIT
+version: "0.1.0"
+date-released: "2026-12-09"
