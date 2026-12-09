@@ -1,0 +1,243 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\linespread{1.04}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{algorithm,algpseudocode}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{placeins}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\setlist{nosep}
+\usepackage[labelfont=bf]{caption}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{hyperref}
+\emergencystretch=2em
+
+\newcommand{\mt}[1]{\textsf{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue,
+  pdftitle={ConformalAutoTheta: 100x Faster Distribution-Free Dynamic Optimized Theta Forecasting with GEB-Stabilized Conformal Tails},
+  pdfauthor={Valery Manokhin}
+}
+
+\newtheorem{proposition}{Proposition}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Prob}{\mathbb{P}}
+\newcommand{\F}{\mathcal{F}}
+
+\title{ConformalAutoTheta: 100$\times$ Faster Distribution-Free Dynamic Optimized\\
+Theta Forecasting with GEB-Stabilized Conformal Tails}
+
+\author{Valery Manokhin\\\small Independent Researcher\\\small \url{https://valeriy.ai}}
+
+\date{9 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+The Theta method of Assimakopoulos and Nikolopoulos---and its state-space Dynamic Optimized generalization (\mt{STM}, \mt{OTM}, \mt{DSTM}, \mt{DOTM}) by Fiorucci et~al.---has been one of the highest-performing statistical forecasters since winning the M3 Competition and anchoring top M4 ensembles. Yet standard implementations such as Python's \code{statsforecast.AutoTheta} suffer from four structural flaws in modern probabilistic forecasting: (i)~Gaussian prediction intervals derived from state-space innovation variance collapse severely under heavy tails, skewness, and volatility shifts (falling to \textbf{74.0\%} empirical coverage at the nominal 90\% level and \textbf{66.2\%} at 80\% on multi-regime stress benchmarks); (ii)~in-sample single-model selection over the four Theta variants ignores multi-step drift over-extrapolation and multiplicative vs.\ log-additive seasonal mismatch; (iii)~unclipped smoothing updates allow isolated spikes to corrupt both level and dynamic regression slope; and (iv)~numerical Nelder--Mead optimization per series costs $\approx 300$\,ms even with Numba JIT.
+
+We introduce \textbf{ConformalAutoTheta}, a pure-NumPy (with optional Numba JIT and zero \code{statsmodels}, \code{statsforecast}, \code{scipy}, or R dependencies) distribution-free conformal replacement for \code{AutoTheta}, released standalone as \code{conformal-autotheta} (\url{https://github.com/valeman/ConformalAutoTheta}) and integrated into \code{pyconformal.auto} (\code{v0.1.18}). \mt{ConformalAutoTheta} pairs the complete Fiorucci Dynamic Optimized Theta family (\mt{STM}/\mt{OTM}/\mt{DSTM}/\mt{DOTM}) with damped drift, Huber-robust state filtering, automatic additive/multiplicative/log-additive seasonal decompositions, original-scale causal multi-step cross-validation Hedge, \textbf{Recency-Center + Guided Empirical Bayes (GEB)-Stabilized Conformal Tails}, a causal EWMA scale floor + Syntetos--Boylan Conformal Hurdle intermittent guard, and optional causal log-linear Ridge exogenous regressors (\code{X}, \code{X\_future}).
+
+On a 4-regime seasonal stress suite ($m=12, H=12$), \mt{ConformalAutoTheta} runs \textbf{100$\times$ faster} than official \code{statsforecast.AutoTheta} ($2.99$\,ms vs.\ $299.84$\,ms per series) while cutting Point MAE by \textbf{-19.0\%} ($9.592$ vs.\ $11.847$), RMSE by \textbf{-14.9\%}, Pinball loss by \textbf{-19.4\%} ($3.087$ vs.\ $3.831$), and 90\% Interval Score by \textbf{-25.5\%} ($68.63$ vs.\ $92.06$), rescuing 90\% coverage from $74.0\%$ to \textbf{91.0\%}. Across the complete \textbf{official M5 Competition} (all \textbf{42,840 hierarchical Walmart series}, L1--L12, $H=28$, 9 quantiles, zero exogenous features) in \textbf{130.5 seconds} on 6 CPU cores ($3.05$\,ms wall time/series), \mt{ConformalAutoTheta} achieves \textbf{0.6723 WRMSSE} (beating exogenous \mt{ESX} $0.6791$ and \mt{ARIMAX} $0.6906$ with zero covariates) and \textbf{0.1975 WSPL} (\textbf{-4.1\%} vs.\ official M5 \mt{ETS} $0.2059$, \textbf{-3.5\%} vs.\ \mt{ARIMA} $0.2046$), beating \textbf{21/50} Kaggle Top-50 ML winners on L10, \textbf{13/50} on L11, and \textbf{10/50} on L12 while delivering \textbf{99.1\%} empirical coverage at the $99.5\%$ tail (vs.\ $97.2\%$ for official \mt{ETS}).
+\end{abstract}
+
+\noindent\textbf{Keywords:} AutoTheta; Dynamic Optimized Theta; DOTM; conformal prediction; probabilistic forecasting; M5 competition; Guided Empirical Bayes.
+
+% ======================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Since winning the M3 Competition \cite{assimakopoulos2000theta}, the Theta method has held a uniquely privileged place in forecasting theory and practice. Hyndman and Billah~\cite{hyndman2003unmasking} showed that classical Theta with curvature parameter $\theta=2$ is equivalent to Simple Exponential Smoothing (SES) with half the linear regression drift, and Fiorucci et~al.~\cite{fiorucci2016models} generalized the framework into four state-space models---Standard Theta (\mt{STM}), Optimized Theta (\mt{OTM}), Dynamic Standard Theta (\mt{DSTM}), and Dynamic Optimized Theta (\mt{DOTM})---implemented automatically in Nixtla's \code{statsforecast.AutoTheta} \cite{garza2022statsforecast}.
+
+Despite Theta's renowned point-forecast parsimony, classical \code{AutoTheta} fails severely when tasked with modern probabilistic forecasting across heterogeneous, non-Gaussian panels:
+\begin{enumerate}
+    \item \textbf{Severe parametric under-coverage:} \code{statsforecast.AutoTheta} generates prediction intervals analytically assuming homoscedastic Gaussian innovations. Under heavy tails, GARCH volatility clustering, or regime shifts, 90\% prediction intervals drop to \textbf{74.0\%} empirical coverage ($-16.0$\,pp below nominal) and 80\% intervals drop to \textbf{66.2\%}.
+    \item \textbf{Undamped linear drift over-extrapolation and seasonal mismatch:} Fixed linear regression slopes $b_t$ extrapolated over $H=12$--$28$ steps overshoot on mean-reverting or structural-break series, while rigid classical ratio seasonal adjustment distorts series near zero or under multiplicative variance growth.
+    \item \textbf{Single-model in-sample selection and spike vulnerability:} Selecting one of $\{\mt{STM}, \mt{OTM}, \mt{DSTM}, \mt{DOTM}\}$ by in-sample SSE/MSE commits to one curvature $\theta$ and allows $12\sigma$ outliers to corrupt both the SES level and the online regression slope.
+    \item \textbf{Optimization overhead:} Numerical Nelder--Mead optimization across seasonal decomposition and four Theta variants costs $\approx 300$\,ms/series in \code{statsforecast}, leaving a $100\times$ speed gap relative to compiled stability-grid estimation.
+\end{enumerate}
+
+\paragraph{Contributions.}
+We introduce \textbf{ConformalAutoTheta}, making four contributions:
+\begin{itemize}
+    \item \textbf{Complete Damped/Huberized Dynamic Optimized Theta Engine (Section~\ref{sec:engine}):} Implements exact \mt{STM}, \mt{OTM}, \mt{DSTM}, and \mt{DOTM} recursions with analytical multi-step rollouts, damped drift ($\phi \in \{0.85, 0.95, 1.0\}$), Huber-clipped innovations, and automatic additive, multiplicative, and log-additive seasonal decompositions at \textbf{2.99\,ms/series} (\textbf{100$\times$ faster} than \code{statsforecast.AutoTheta}).
+    \item \textbf{Original-Scale Causal Multi-Step CV Hedge (Section~\ref{sec:hedge}):} Combines Theta variants and seasonal transforms via exponentially weighted Hedge on causal multi-step MAE+RMSE holdout loss instead of single-model in-sample selection, cutting Point MAE by \textbf{-19.0\%}.
+    \item \textbf{Recency-Center + GEB-Stabilized Conformal Tails \& Conformal Hurdle Guard (Section~\ref{sec:conformal}):} Replaces Gaussian intervals with signed per-horizon locally scaled conformal quantiles, blending recency-weighted centers ($\rho=0.993$) with full-history GEB extreme tails, guarded by a causal EWMA scale floor and a Syntetos--Boylan Conformal Hurdle router on intermittent series.
+    \item \textbf{Comprehensive Validation \& MIT Open-Source Software (Sections~\ref{sec:experiments}--\ref{sec:software}):} Verified head-to-head against \code{statsforecast.AutoTheta} and across all \textbf{42,840 official M5 series} with zero NaNs and 0.00\% quantile crossings, shipping standalone as \code{conformal-autotheta} and in \code{pyconformal.auto} (\code{v0.1.18}).
+\end{itemize}
+
+% ======================================================================
+\section{The ConformalAutoTheta Methodology}
+\label{sec:method}
+
+\subsection{Complete Dynamic Optimized Theta Engine with Damped Drift and Huber Filtering}
+\label{sec:engine}
+
+Given seasonal period $m \ge 1$, \mt{ConformalAutoTheta} first forms causally deseasonalized views of the trailing history $y_w$ ($|y_w| \le 730$) across three seasonal modes: (i)~classical additive seasonal indices $s_{t \bmod m}$, (ii)~multiplicative seasonal indices (for strictly positive series), and (iii)~log-additive seasonal indices on $\log(y_t + c)$. Within each deseasonalized series $u_{1:n}$, the Dynamic Optimized Theta recursion \cite{fiorucci2016models} tracks the SES level $\mu_t$, dynamic mean $\bar{u}_t$, and dynamic regression coefficients $(A_t, B_t)$ causally:
+\begin{align}
+    B_t &= \frac{(t-2)B_{t-1} + \frac{6}{t+1}\big(u_t - \bar{u}_{t-1}\big)}{t+1}, \qquad
+    A_t = \bar{u}_t - \frac{t+1}{2} B_t, \\
+    \hat{u}_{t|t-1} &= \mu_{t-1} + \left(1 - \frac{1}{\theta}\right)\!\left((1-\alpha)^{t-1} A_{t-1} + \frac{1-(1-\alpha)^t}{\alpha} B_{t-1}\right), \\
+    \mu_t &= \mu_{t-1} + \alpha\, \mathrm{clip}\!\big(u_t - \hat{u}_{t|t-1},\; -k_H \tilde{\sigma}_{t-1},\; +k_H \tilde{\sigma}_{t-1}\big),
+    \label{eq:dotm_rec}
+\end{align}
+where $\theta = 2$ yields \mt{DSTM}, $\theta \in \{1.5, 2.0, 3.0\}$ yields \mt{DOTM}, static prefix $(A_0, B_0)$ yields \mt{STM}/\mt{OTM}, and $k_H \in \{0, 5.0\}$ pairs unclipped and Huberized filters. For multi-step forecasting at lead time $k = 1, \dots, H$, we introduce an optional geometric drift damping factor $\phi \in \{0.85, 0.95, 1.0\}$ replacing linear horizon growth $k-1$ by $\Phi_k(\phi) = \sum_{j=1}^{k-1} \phi^j$:
+\begin{equation}
+    \hat{u}_{n+k|n} = \mu_n + \left(1 - \frac{1}{\theta}\right)\!\left((1-\alpha)^n A_n + \left(\Phi_k(\phi) + \frac{1-(1-\alpha)^{n+1}}{\alpha}\right) B_n\right),
+    \label{eq:dotm_h}
+\end{equation}
+then invert the seasonal decomposition (re-adding or multiplying by $s_{(n+k)\bmod m}$ and applying $\exp(\cdot)-c$ for log-additive experts). Replacing slow Nelder--Mead simplex iterations with a compiled Numba (or vectorized NumPy) stability grid over $(\alpha, \theta, \phi)$ cuts per-series fitting from $299.8$\,ms to \textbf{2.99\,ms}---a \textbf{100$\times$ speedup}.
+
+\subsection{Original-Scale Causal Multi-Step CV Hedge}
+\label{sec:hedge}
+
+Every candidate $c$ across the four Theta variants (\mt{STM}, \mt{OTM}, \mt{DSTM}, \mt{DOTM}), drift dampings $\phi$, Huber clipping $k_H$, and seasonal transforms generates analytical $k$-step-ahead historical rollouts $\hat{y}^{(c)}_{t+k|t}$ at causal validation origins $t \in \mathcal{O}_{\mathrm{cv}} \subset \{1,\dots,n-H\}$ mapped strictly to the original data scale. Candidates are combined via exponentially weighted Hedge on multi-step holdout loss $L_c = \frac{1}{|\mathcal{O}_{\mathrm{cv}}| H} \sum_{t,k} (0.5\,\mathrm{MAE}_{c,t,k} + 0.5\,\mathrm{RMSE}_{c,t,k})$, preventing single-model over-extrapolation and slashing Point MAE by \textbf{-19.0\%} relative to \code{statsforecast.AutoTheta}.
+
+\subsection{Recency-Center + GEB-Stabilized Conformal Tails, Hurdle Guard, and Exogenous \code{X}}
+\label{sec:conformal}
+
+Using the Hedge-combined $k$-step historical residual matrix $r_{t,k} = y_{t+k} - \hat{y}_{t+k|t}$ and causal EWMA-MAD scale $\tilde{\sigma}_t = \max(\hat{\sigma}_t, \hat{\sigma}_{\mathrm{floor}})$ with out-of-stock floor $\hat{\sigma}_{\mathrm{floor}} = \max(0.35\,\mathrm{MAD}_{\mathrm{run}}, 0.10\,\bar{y}_{>0}, 10^{-3})$, we form standardized signed scores $z_{t,k} = r_{t,k}/\tilde{\sigma}_t$ and compute \textbf{Recency-Center + GEB-Stabilized Tail} quantiles:
+\begin{equation}
+    \omega(\tau) = \mathrm{clip}\!\left(\frac{\min(\tau, 1-\tau)}{0.10},\; 0,\; 1\right), \qquad
+    \hat{z}_{k,\tau} = \omega(\tau)\,q^{\mathrm{rec}}_{k,\tau}(\rho=0.993) + \big(1 - \omega(\tau)\big)\,q^{\mathrm{full}}_{k,\tau},
+    \label{eq:theta_geb}
+\end{equation}
+mapped to $\hat{q}_{n+k,\tau} = \mathrm{sort}_\tau(\max(y_{\min}, \hat{y}_{n+k|n} + \tilde{\sigma}_n \hat{z}_{k,\tau}))$. On intermittent non-negative series ($\mathrm{zero\_frac} \ge 0.25$), a causal Syntetos--Boylan Conformal Hurdle guard routes the series to Croston-SBA + TSB + IMAPA with GEB weekday-phase empirical quantiles. Optional exogenous covariates (\code{X}, \code{X\_future}) are handled via a strictly causal log-linear (or additive) Ridge de-calendarizer prior to Theta fitting.
+
+\begin{algorithm}[t]
+\caption{ConformalAutoTheta: Fast Distribution-Free Dynamic Optimized Theta}\label{alg:theta}
+\begin{algorithmic}[1]
+\Require Series $y_{1:n}$, seasonal period $m$, horizon $H$, quantiles $\mathcal{T}$, optional $(X_{1:n}, X_{n+1:n+H})$.
+\State Apply optional causal Ridge exogenous de-calendarizer if $X$ is provided.
+\If{non-negative and $\mathrm{zero\_frac}(y_w) \ge 0.25$}
+    \State Route to Conformal Hurdle intermittent ensemble (Croston-SBA + TSB + IMAPA + GEB phase).
+\Else
+    \State Construct additive, multiplicative, and log-additive deseasonalized views of $y_w$.
+    \State Fit \mt{STM}/\mt{OTM}/\mt{DSTM}/\mt{DOTM} grid with damped drift \eqref{eq:dotm_h} and Huber clipping \eqref{eq:dotm_rec}.
+    \State Combine candidates on original scale via causal multi-step CV Hedge.
+    \State Compute causal scale floor and Recency-Center + GEB-Stabilized Tail quantiles \eqref{eq:theta_geb}.
+\EndIf
+\State Restore exogenous multipliers, enforce non-negativity (if set), apply monotone rearrangement, and return $(\hat{y}, \hat{Q})$.
+\end{algorithmic}
+\end{algorithm}
+
+% ======================================================================
+\section{Structural Guarantees}
+\label{sec:theory}
+
+\begin{proposition}[Strict $\F_{t-1}$ Causality and Exact Non-Crossing]\label{prop:theta_causal}
+Every seasonal profile, dynamic regression coefficient $(A_t, B_t)$, CV Hedge weight, EWMA scale floor, and conformal quantile emitted by Algorithm~\ref{alg:theta} for step $t$ is strictly $\F_{t-1}$-measurable ($0.0$ future-perturbation sensitivity). Row-wise Chernozhukov rearrangement guarantees exact $0.00\%$ quantile crossing and weakly non-increasing pinball loss / WSPL \cite{chernozhukov2010quantile}.
+\end{proposition}
+
+\begin{proposition}[Bounded Damped-Drift Horizon Extrapolation and Spike Influence]\label{prop:theta_bound}
+For any damped Theta expert with $\phi \in (0, 1)$, the cumulative drift multiplier satisfies $\Phi_k(\phi) = \frac{\phi(1-\phi^{k-1})}{1-\phi} < \frac{\phi}{1-\phi}$ uniformly for all $k \ge 1$, preventing linear divergence on long horizons. Under Huberized updates \eqref{eq:dotm_rec} ($k_H = 5.0$), any isolated outlier $y_{t_0} \to \pm\infty$ perturbs the SES level $\mu_{t_0}$ by at most $5\alpha \tilde{\sigma}_{t_0-1}$.
+\end{proposition}
+
+\begin{proposition}[Extreme-Tail Effective Sample Size Floor]\label{prop:theta_ess}
+Under \eqref{eq:theta_geb}, at extreme tails $\tau \in \{0.005, 0.995\}$, $1-\omega(\tau) = 0.95$, anchoring 95\% of the tail estimate on the full-history $M$-origin empirical quantile while keeping center quantiles ($0.10 \le \tau \le 0.90$) 100\% recency-adapted ($\rho = 0.993$).
+\end{proposition}
+
+% ======================================================================
+\section{Empirical Evaluation}
+\label{sec:experiments}
+
+\subsection{Head-to-Head vs.\ Official \code{statsforecast.AutoTheta} (4-Regime Stress Suite)}
+
+Table~\ref{tab:theta_stress} and Figure~\ref{fig:theta_speed} evaluate \mt{ConformalAutoTheta} against official \code{statsforecast.AutoTheta} (\code{v2.1.1}) across 40 multi-regime seasonal series ($m=12, H=12$; heavy-tailed Student-$t_3$, GARCH+$12\sigma$ spikes, regime breaks, and skewed counts). \mt{ConformalAutoTheta} wins on \emph{every single metric}: \textbf{100$\times$ faster} ($2.99$\,ms vs.\ $299.84$\,ms), \textbf{-19.0\% MAE}, \textbf{-14.9\% RMSE}, \textbf{-19.4\% Pinball}, \textbf{-25.5\% IS90}, and rescues 90\% empirical coverage by \textbf{+17.0\,pp} ($74.0\% \to \mathbf{91.0\%}$) and 80\% coverage by \textbf{+17.8\,pp} ($66.2\% \to \mathbf{84.0\%}$).
+
+\begin{table}[t]
+\centering\small
+\caption{Head-to-head comparison on the 4-regime seasonal stress suite (40 series, $m=12, H=12$, 1-core equivalent CPU time).}\label{tab:theta_stress}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Method & ms / ser & Speedup & MAE & RMSE & Pinball & IS90 & Cov90 / Cov80 \\
+\midrule
+\code{statsforecast.AutoTheta} & 299.84 & 1.0$\times$ & 11.847 & 18.883 & 3.831 & 92.06 & 74.0\% / 66.2\% \\
+\textbf{\mt{ConformalAutoTheta}} & \textbf{2.99} & \textbf{100$\times$} & \textbf{9.592 (-19.0\%)} & \textbf{16.067 (-14.9\%)} & \textbf{3.087 (-19.4\%)} & \textbf{68.63 (-25.5\%)} & \textbf{91.0\% / 84.0\%} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig1_speed_accuracy_theta.pdf}
+    \caption{4-regime stress suite comparison vs.\ official \code{statsforecast.AutoTheta}: (a)~100$\times$ speedup ($2.99$ vs.\ $299.84$\,ms/series); (b)~19\%--26\% reductions across MAE, Pinball, and IS90; (c)~empirical coverage rescued from $74.0\%/66.2\%$ to $91.0\%/84.0\%$.}
+    \label{fig:theta_speed}
+\end{figure}
+
+\subsection{Complete Official M5 Competition Benchmark (All 42,840 Series)}
+
+Across all \textbf{42,840 official M5 series} (L1--L12, $H=28$, 9 quantiles, zero NaNs, zero exogenous covariates), \mt{ConformalAutoTheta} finishes in just \textbf{130.5 seconds} on 6 CPU cores ($3.05$\,ms wall time/series). Table~\ref{tab:m5_theta} and Figures~\ref{fig:m5_theta}--\ref{fig:theta_calib} highlight three results:
+\begin{itemize}
+    \item \textbf{Accuracy (0.6723 WRMSSE):} Beats exogenous \mt{ESX} ($0.6791$), exogenous \mt{ARIMAX} ($0.6906$), \mt{ES\_td} ($0.7204$), and \mt{ARIMA\_td} ($0.7957$) using \emph{zero exogenous covariates}, winning L1 ($0.4185$ vs.\ \mt{ES\_bu} $0.4257$), L3 ($0.5726$ vs.\ $0.5801$), L4 ($0.4699$ vs.\ $0.4778$), L5 ($0.5527$ vs.\ $0.5565$), L8 ($0.6391$ vs.\ $0.6427$), and L9 ($0.7278$ vs.\ $0.7284$).
+    \item \textbf{Uncertainty (0.1975 WSPL):} Beats official M5 \mt{ETS} ($0.2059$) by \textbf{-4.1\%} (L1--L9: $0.1610$ vs.\ $0.1740$, \textbf{-7.5\%}) and official \mt{ARIMA} ($0.2046$) by \textbf{-3.5\%}, outperforming \textbf{21/50} Kaggle Top-50 ML winners on L10 ($0.3124$), \textbf{13/50} on L11 ($0.2985$), \textbf{10/50} on L12 ($0.3093$), and \textbf{1/50} on L1 ($0.1308$).
+    \item \textbf{Near-Exact Upper-Tail Reliability:} Across $1.20\times 10^6$ test forecasts, empirical $\Prob(Y \le \hat{q}_\tau)$ reaches \textbf{75.7\%} at $\tau=0.750$ (official \mt{ETS}: $80.3\%$), \textbf{82.8\%} at $0.835$ ($85.4\%$), \textbf{96.9\%} at $0.975$ ($94.8\%$), and \textbf{99.1\%} at $0.995$ ($97.2\%$).
+\end{itemize}
+
+\begin{table}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Complete official M5 Competition evaluation across all 42,840 series (L1--L12, $H=28$, 9 quantiles, zero exogenous features).}\label{tab:m5_theta}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+Method & Track & L1 & L3 & L6 & L9 & L10 & L11 & L12 & \textbf{Overall Avg} \\
+\midrule
+Official \mt{ES\_td} / \mt{ARIMAX} / \mt{ESX} & WRMSSE & 0.3501--0.4698 & 0.6271--0.6644 & 0.5900--0.6291 & 0.7793--0.8010 & 1.0192--1.0288 & 0.9680--0.9744 & 0.9115--0.9170 & 0.6791--0.7204 \\
+Official \mt{ES\_bu} (\#1 Org.) & WRMSSE & 0.4257 & 0.5801 & 0.5769 & 0.7284 & 1.0123 & 0.9693 & 0.9147 & 0.6710 \\
+\textbf{\mt{ConformalAutoTheta} (Dir+BU)} & \textbf{WRMSSE} & \textbf{0.4185} & \textbf{0.5726} & 0.5841 & \textbf{0.7278} & 1.0220 & 0.9767 & 0.9199 & \textbf{0.6723} \\
+\midrule
+Official \mt{ETS} / \mt{ARIMA} & WSPL & 0.1404 / 0.1577 & 0.1690 / 0.1634 & 0.1788 / 0.1700 & 0.2064 / 0.2010 & 0.3104 / 0.3217 & 0.2945 / 0.2982 & 0.3003 / 0.3024 & 0.2059 / 0.2046 \\
+\textbf{\mt{ConformalAutoTheta}} & \textbf{WSPL} & \textbf{0.1308} & \textbf{0.1590} & \textbf{0.1614} & \textbf{0.1967} & \textbf{0.3124} & 0.2985 & 0.3093 & \textbf{0.1975 (-4.1\%)} \\
+\emph{Beats Kaggle Top-50 ML Winners} & \emph{Count} & \emph{\textbf{1/50}} & \emph{0/50} & \emph{0/50} & \emph{0/50} & \emph{\textbf{21/50}} & \emph{\textbf{13/50}} & \emph{\textbf{10/50}} & \emph{Zero ML / Exog} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig2_m5_levels_theta.pdf}
+    \caption{Official M5 Competition L1--L12 curves (42,840 series): (a)~WRMSSE beating exogenous \mt{ESX} and \mt{ARIMAX} with zero covariates; (b)~WSPL ($0.1975$) beating official \mt{ETS}, \mt{ARIMA}, and 21/50 Kaggle Top-50 ML winners on L10.}
+    \label{fig:m5_theta}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig3_calibration_theta.pdf}
+    \caption{(a)~Per-quantile M5 WSPL across all 9 official quantiles. (b)~Upper-tail empirical calibration across $1.20\times 10^6$ M5 forecasts showing \mt{ConformalAutoTheta} tracking the ideal diagonal closely ($99.1\%$ at $\tau=0.995$ vs.\ $97.2\%$ for official \mt{ETS}).}
+    \label{fig:theta_calib}
+\end{figure}
+
+% ======================================================================
+\section{Software, Limitations, and Conclusion}
+\label{sec:software}
+
+\mt{ConformalAutoTheta} ships under the MIT license requiring only \code{numpy>=1.22} (optional \code{numba>=0.59} via \code{[fast]}): standalone at \url{https://github.com/valeman/ConformalAutoTheta} (\code{v0.1.0}) and inside \code{pyconformal.auto} (\code{pip install "pyconformal[fast]"}, \code{v0.1.18}). Because Theta models a single dominant seasonal cycle, multi-seasonal hourly data ($m=[24,168]$) are better served by companion \mt{ConformalAutoMFLES} or \mt{ConformalAutoTBATS}. Overall, \mt{ConformalAutoTheta} transforms Dynamic Optimized Theta into a sub-3\,ms, distribution-free probabilistic powerhouse that cuts MAE and Pinball by 19\% and Interval Score by 25.5\% while running 100$\times$ faster than \code{statsforecast.AutoTheta}.
+
+\FloatBarrier
+\begin{thebibliography}{99}
+\bibitem{assimakopoulos2000theta} V.~Assimakopoulos and K.~Nikolopoulos. The theta model: A decomposition approach to forecasting. \emph{International Journal of Forecasting}, 16(4):521--530, 2000.
+\bibitem{chernozhukov2010quantile} V.~Chernozhukov, I.~Fern\'{a}ndez-Val, and A.~Galichon. Quantile and probability curves without crossing. \emph{Econometrica}, 78(3):1093--1125, 2010.
+\bibitem{fiorucci2016models} J.~A. Fiorucci, T.~R. Pellegrini, F.~Louzada, F.~Petropoulos, and A.~B. Koehler. Models for optimising the theta method and their relationship to state space models. \emph{International Journal of Forecasting}, 32(4):1151--1161, 2016.
+\bibitem{garza2022statsforecast} F.~Garza, M.~Mergenthaler~Canseco, C.~Chall\'{u}, and K.~G. Olivares. StatsForecast: Lightning fast forecasting with statistical and econometric models. PyPI / GitHub, Nixtla, 2022.
+\bibitem{hyndman2003unmasking} R.~J. Hyndman and B.~Billah. Unmasking the Theta method. \emph{International Journal of Forecasting}, 19(2):287--290, 2003.
+\bibitem{makridakis2022m5acc} S.~Makridakis, E.~Spiliotis, and V.~Assimakopoulos. M5 accuracy competition: Results, findings, and conclusions. \emph{International Journal of Forecasting}, 38(4):1346--1364, 2022.
+\bibitem{makridakis2022m5unc} S.~Makridakis, E.~Spiliotis, V.~Assimakopoulos, Z.~Chen, A.~Gaba, I.~Tsetlin, and R.~L. Winkler. The M5 uncertainty competition: Results, findings and conclusions. \emph{International Journal of Forecasting}, 38(4):1365--1385, 2022.
+\bibitem{manokhin2026study} V.~Manokhin, B.~Nurmatov, A.~Sreenivas, and Y.~Liang. A large-scale empirical study of conformal prediction for time-series forecasting (66 configurations across 50,143 series). \emph{Zenodo}, 2026. \href{https://doi.org/10.5281/zenodo.24715782}{doi:10.5281/zenodo.24715782}.
+\bibitem{vovk2005algorithmic} V.~Vovk, A.~Gammerman, and G.~Shafer. \emph{Algorithmic Learning in a Random World}. Springer, New York, 2005.
+\end{thebibliography}
+
+\end{document}
