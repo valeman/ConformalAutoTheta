@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "conformal-autotheta"
+name = "ConformalAutoTheta"
 dynamic = ["version"]
 description = "Fast, distribution-free conformal replacement for AutoTheta (100x faster than statsforecast.AutoTheta, -19% MAE/Pinball, beating M5 organizers' ETS & ARIMA)."
 readme = "README.md"
